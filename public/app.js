@@ -1,4 +1,3 @@
-
 let timeLeft = 60;
 let selectedChoice = null;
 
@@ -27,7 +26,7 @@ async function checkHealth() {
         const data = await res.json();
         const statusEl = document.getElementById('status');
         if (statusEl) {
-            statusEl.innerText = data.ok ? data.message : 'DB Error';
+            statusEl.innerText = res.ok ? data.message : 'DB Error';
         }
     } catch (err) {
         const statusEl = document.getElementById('status');
@@ -59,11 +58,11 @@ async function placeBet() {
     try {
         const res = await fetch('/api/bet', {
             method: 'POST',
-            headers: { 
+            headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${token}`
             },
-            body: JSON.stringify({ choice: selectedChoice, amount: betAmount })
+            body: JSON.stringify({ color: selectedChoice, amount: betAmount })
         });
 
         const data = await res.json();
@@ -81,7 +80,7 @@ async function placeBet() {
 }
 
 async function register(e) {
-    e.preventDefault();
+    if (e) e.preventDefault();
     const username = document.getElementById('username').value;
     const password = document.getElementById('password').value;
 
@@ -96,15 +95,16 @@ async function register(e) {
         if (res.ok) {
             alert('Registered! Please log in.');
         } else {
-            alert(data.error);
+            alert(data.error || 'Registration failed');
         }
     } catch (err) {
         console.error(err);
+        alert('Server error');
     }
 }
 
 async function login(e) {
-    e.preventDefault();
+    if (e) e.preventDefault();
     const username = document.getElementById('username').value;
     const password = document.getElementById('password').value;
 
@@ -119,12 +119,15 @@ async function login(e) {
         if (res.ok) {
             localStorage.setItem('token', data.token);
             alert('Login successful!');
-            loadUserData();
+            await loadUserData();
+            document.getElementById('auth-section').style.display = 'none';
+            document.getElementById('game-section').style.display = 'block';
         } else {
-            alert(data.error);
+            alert(data.error || 'Login failed');
         }
     } catch (err) {
         console.error(err);
+        alert('Server error');
     }
 }
 
@@ -136,11 +139,29 @@ async function loadUserData() {
         const res = await fetch('/api/state', {
             headers: { 'Authorization': `Bearer ${token}` }
         });
+
         if (res.ok) {
             const data = await res.json();
             const balanceEl = document.getElementById('balance');
-            if (balanceEl) {
-                balanceEl.innerText = `Balance: ${data.user.balance}`;
+            if (balanceEl && data.user) {
+                balanceEl.innerText = data.user.balance;
+            }
+
+            const periodEl = document.getElementById('period');
+            if (periodEl && data.period) {
+                periodEl.innerText = data.period;
+            }
+
+            const historyEl = document.getElementById('history');
+            if (historyEl && data.history) {
+                historyEl.innerHTML = data.history.map(item => `
+                    <div style="background:#1f2937; margin-bottom: 5px; padding: 5px; border-radius: 4px;">
+                        <span style="color:${item.color === 'green' ? '#10b981' : item.color === 'violet' ? '#8b5cf6' : '#ef4444'}">
+                            ${item.color.toUpperCase()}
+                        </span>
+                        <span>${item.result}</span>
+                    </div>
+                `).join('');
             }
         }
     } catch (err) {
@@ -148,5 +169,13 @@ async function loadUserData() {
     }
 }
 
-setInterval(updateTimer, 1000);
+function logout() {
+    localStorage.removeItem('token');
+    document.getElementById('auth-section').style.display = 'block';
+    document.getElementById('game-section').style.display = 'none';
+}
 
+document.addEventListener('DOMContentLoaded', () => {
+    checkHealth();
+    setInterval(updateTimer, 1000);
+});
