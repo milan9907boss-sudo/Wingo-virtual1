@@ -1,43 +1,53 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Wingo Virtual</title>
-  <style>
-    body {
-      font-family: Arial, sans-serif;
-      background: #111827;
-      color: #ffffff;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      height: 100vh;
-      margin: 0;
-    }
-    .box {
-      text-align: center;
-      padding: 24px;
-      background: #1f2937;
-      border-radius: 12px;
-    }
-  </style>
+  <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <div class="box">
-    <h1>Wingo Virtual Live!</h1>
-    <p id="status">Checking server...</p>
+  <div class="container">
+    <h1>Wingo Virtual</h1>
+
+    <!-- লগইন / রেজিস্টার সেকশন -->
+    <div id="auth-section">
+      <input type="text" id="username" class="bet-input" placeholder="Username" />
+      <input type="password" id="password" class="bet-input" placeholder="Password" />
+      <div style="display: flex; gap: 10px;">
+        <button class="btn btn-green" style="flex:1" onclick="login()">Login</button>
+        <button class="btn btn-violet" style="flex:1" onclick="register()">Register</button>
+      </div>
+    </div>
+
+    <!-- গেম সেকশন -->
+    <div id="game-section" style="display: none;">
+      <div class="wallet-box">
+        <span>Balance: <b id="balance">0</b></span>
+        <span>Time: <b id="timer">00:60</b></span>
+      </div>
+      <p style="text-align:center; margin-bottom:12px; font-size:14px;">
+        Period: <b id="period">-</b>
+      </p>
+
+      <div class="color-buttons">
+        <button class="btn btn-green" onclick="selectColor('green')">Green</button>
+        <button class="btn btn-violet" onclick="selectColor('violet')">Violet</button>
+        <button class="btn btn-red" onclick="selectColor('red')">Red</button>
+      </div>
+
+      <input type="number" id="bet-amount" class="bet-input" placeholder="Enter amount (e.g. 10)" value="10" />
+      <button class="btn btn-green" style="width:100%; margin-bottom:15px;" onclick="placeBet()">Place Bet</button>
+
+      <h3 style="font-size:15px; margin-bottom:8px;">Recent Results</h3>
+      <div id="history" style="font-size:13px; line-height:1.8;"></div>
+
+      <button class="btn btn-red" style="width:100%; margin-top:15px;" onclick="logout()">Logout</button>
+    </div>
+
+    <p id="status"></p>
   </div>
 
-  <script>
-    fetch('/api/health')
-      .then(res => res.json())
-      .then(data => {
-        document.getElementById('status').innerText = data.ok ? data.message : 'DB Error: ' + data.error;
-      })
-      .catch(() => {
-        document.getElementById('status').innerText = 'Server connect hochhe na';
-      });
-  </script>
+  <script src="app.js"></script>
 </body>
 </html>
