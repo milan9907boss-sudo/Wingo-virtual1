@@ -32,7 +32,7 @@ function hashPassword(password) {
 // ডাটাবেজ টেবিল তৈরি (নতুন নামে যাতে পুরোনো টেবিলের সাথে কোনো কনফ্লিক্ট না হয়)
 async function initDB() {
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS wingo_users (
+    CREATE TABLE IF NOT EXISTS vngo1 (
       id SERIAL PRIMARY KEY,
       username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
@@ -41,15 +41,15 @@ async function initDB() {
       created_at TIMESTAMP DEFAULT NOW()
     );
 
-    CREATE TABLE IF NOT EXISTS wingo_rounds (
+    CREATE TABLE IF NOT EXISTS vngo2 (
       period BIGINT PRIMARY KEY,
       result_color TEXT NOT NULL,
       created_at TIMESTAMP DEFAULT NOW()
     );
 
-    CREATE TABLE IF NOT EXISTS wingo_bets (
+    CREATE TABLE IF NOT EXISTS vngo3 (
       id SERIAL PRIMARY KEY,
-      user_id INT REFERENCES wingo_users(id),
+      user_id INT REFERENCES vngo4(id),
       period BIGINT NOT NULL,
       color TEXT NOT NULL,
       amount NUMERIC(12, 2) NOT NULL,
