@@ -1,180 +1,287 @@
 const express = require('express');
 const { Pool } = require('pg');
-const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const path = require('path');
-require('dotenv').config();
 
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+// PostgreSQL কানেকশন (Render-এর জন্য SSL সাপোর্টসহ)
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false }
+  ssl: process.env.DATABASE_URL && !process.env.DATABASE_URL.includes('localhost')
+    ? { rejectUnauthorized: false }
+    : false,
 });
 
-const JWT_SECRET = process.env.JWT_SECRET || 'wingo_secret_2026';
+const ROUND_SECONDS = 60;
 
-// ডেটাবেজ টেবিল অটোমেটিক তৈরি করা
+function getCurrentPeriod() {
+  return Math.floor(Date.now() / (ROUND_SECONDS * 1000));
+}
+
+function getTimeLeft() {
+  return ROUND_SECONDS - (Math.floor(Date.now() / 1000) % ROUND_SECONDS);
+}
+
+function hashPassword(password) {
+  return crypto.createHash('sha256').update(password).digest('hex');
+}
+
+// ডাটাবেজ টেবিল তৈরি (নতুন নামে যাতে পুরোনো টেবিলের সাথে কোনো কনফ্লিক্ট না হয়)
 async function initDB() {
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS users (
+    CREATE TABLE IF NOT EXISTS wingo_users (
       id SERIAL PRIMARY KEY,
-      username VARCHAR(50) UNIQUE NOT NULL,
+      username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
+      token TEXT,
       balance NUMERIC(12, 2) DEFAULT 1000.00,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      created_at TIMESTAMP DEFAULT NOW()
     );
-    CREATE TABLE IF NOT EXISTS rounds (
-      id SERIAL PRIMARY KEY,
-      period_id VARCHAR(30) UNIQUE NOT NULL,
-      result_number INT,
-      result_color VARCHAR(15),
-      status VARCHAR(20) DEFAULT 'open',
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+    CREATE TABLE IF NOT EXISTS wingo_rounds (
+      period BIGINT PRIMARY KEY,
+      result_color TEXT NOT NULL,
+      created_at TIMESTAMP DEFAULT NOW()
     );
-    CREATE TABLE IF NOT EXISTS bets (
+
+    CREATE TABLE IF NOT EXISTS wingo_bets (
       id SERIAL PRIMARY KEY,
-      user_id INT REFERENCES users(id),
-      period_id VARCHAR(30) NOT NULL,
-      choice VARCHAR(20) NOT NULL,
-      amount NUMERIC(10, 2) NOT NULL,
-      payout NUMERIC(10, 2) DEFAULT 0.00,
-      status VARCHAR(20) DEFAULT 'pending',
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      user_id INT REFERENCES wingo_users(id),
+      period BIGINT NOT NULL,
+      color TEXT NOT NULL,
+      amount NUMERIC(12, 2) NOT NULL,
+      status TEXT DEFAULT 'PENDING',
+      payout NUMERIC(12, 2) DEFAULT 0,
+      created_at TIMESTAMP DEFAULT NOW()
     );
   `);
-  console.log('Database tables ready!');
+  console.log('Database connected & tables ready!');
 }
-initDB().catch(console.error);
 
-// গেম লুপ (প্রতি ৬০ সেকেন্ডে নতুন রাউন্ড)
-let currentPeriod = String(Date.now()).slice(-8);
-let timeLeft = 60;
+// প্রতি রাউন্ড শেষে অটোমেটিক রেজাল্ট ও ব্যালেন্স আপডেট
+async function settlePreviousRound() {
+  const prevPeriod = getCurrentPeriod() - 1;
+  const client = await pool.connect();
 
-setInterval(async () => {
-  timeLeft--;
-  if (timeLeft <= 0) {
-    const finishedPeriod = currentPeriod;
-    const resultNum = Math.floor(Math.random() * 10);
-    let resultColor = 'red';
-    if ([1, 3, 7, 9].includes(resultNum)) resultColor = 'green';
-    else if ([0, 5].includes(resultNum)) resultColor = 'violet';
+  try {
+    await client.query('BEGIN');
 
-    try {
-      await pool.query(
-        'INSERT INTO rounds (period_id, result_number, result_color, status) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
-        [finishedPeriod, resultNum, resultColor, 'closed']
+    const existing = await client.query(
+      'SELECT period FROM wingo_rounds WHERE period = $1',
+      [prevPeriod]
+    );
+
+    if (existing.rows.length === 0) {
+      // র‍্যান্ডম কালার নির্বাচন (GREEN: 45%, RED: 45%, VIOLET: 10%)
+      const rand = Math.random();
+      let winningColor = 'GREEN';
+      if (rand < 0.45) winningColor = 'GREEN';
+      else if (rand < 0.90) winningColor = 'RED';
+      else winningColor = 'VIOLET';
+
+      await client.query(
+        'INSERT INTO wingo_rounds (period, result_color) VALUES ($1, $2) ON CONFLICT (period) DO NOTHING',
+        [prevPeriod, winningColor]
       );
 
-      // পেন্ডিং বেটগুলোর রেজাল্ট সেটেল করা
-      const pendingBets = await pool.query('SELECT * FROM bets WHERE period_id = $1 AND status = $2', [finishedPeriod, 'pending']);
+      // পেন্ডিং বেটগুলো সেটেল করা
+      const pendingBets = await client.query(
+        "SELECT * FROM wingo_bets WHERE period = $1 AND status = 'PENDING'",
+        [prevPeriod]
+      );
+
       for (const bet of pendingBets.rows) {
-        if (bet.choice === resultColor) {
-          const multiplier = resultColor === 'violet' ? 4.5 : 1.9;
+        if (bet.color === winningColor) {
+          const multiplier = winningColor === 'VIOLET' ? 4.5 : 2;
           const payout = Number(bet.amount) * multiplier;
-          await pool.query('UPDATE bets SET status = $1, payout = $2 WHERE id = $3', ['won', payout, bet.id]);
-          await pool.query('UPDATE users SET balance = balance + $1 WHERE id = $2', [payout, bet.user_id]);
+
+          await client.query(
+            'UPDATE wingo_users SET balance = balance + $1 WHERE id = $2',
+            [payout, bet.user_id]
+          );
+          await client.query(
+            "UPDATE wingo_bets SET status = 'WON', payout = $1 WHERE id = $2",
+            [payout, bet.id]
+          );
         } else {
-          await pool.query('UPDATE bets SET status = $1 WHERE id = $2', ['lost', bet.id]);
+          await client.query(
+            "UPDATE wingo_bets SET status = 'LOST', payout = 0 WHERE id = $1",
+            [bet.id]
+          );
         }
       }
-    } catch (err) {
-      console.error('Round settlement error:', err);
     }
 
-    currentPeriod = String(Date.now()).slice(-8);
-    timeLeft = 60;
-  }
-}, 1000);
-
-// অথেন্টিকেশন মিডলওয়্যার
-function auth(req, res, next) {
-  const token = req.headers.authorization?.split(' ')[1];
-  if (!token) return res.status(401).json({ error: 'লগইন করুন' });
-  try {
-    req.user = jwt.verify(token, JWT_SECRET);
-    next();
-  } catch {
-    res.status(401).json({ error: 'টোকেন সঠিক নয়' });
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('Settle round error:', err.message);
+  } finally {
+    client.release();
   }
 }
 
-// ১. রেজিস্টার API
-app.post('/api/register', async (req, res) => {
-  const { username, password } = req.body;
-  if (!username || !password) return res.status(400).json({ error: 'ইউজারনেম ও পাসওয়ার্ড দিন' });
-  try {
-    const hash = await bcrypt.hash(password, 10);
-    const result = await pool.query(
-      'INSERT INTO users (username, password_hash) VALUES ($1, $2) RETURNING id, username, balance',
-      [username, hash]
-    );
-    const token = jwt.sign({ id: result.rows[0].id, username }, JWT_SECRET, { expiresIn: '7d' });
-    res.json({ token, user: result.rows[0] });
-  } catch (err) {
-    res.status(400).json({ error: 'এই ইউজারনেম ইতিমধ্যে ব্যবহৃত হয়েছে' });
-  }
-});
+// অথেনটিকেশন মিডলওয়্যার
+async function authMiddleware(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.replace('Bearer ', '').trim();
+  if (!token) return res.status(401).json({ error: 'আগে লগইন করুন' });
 
-// ২. লগইন API
-app.post('/api/login', async (req, res) => {
-  const { username, password } = req.body;
   try {
-    const result = await pool.query('SELECT * FROM users WHERE username = $1', [username]);
-    const user = result.rows[0];
-    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-      return res.status(400).json({ error: 'ভুল ইউজারনেম বা পাসওয়ার্ড' });
+    const result = await pool.query('SELECT * FROM wingo_users WHERE token = $1', [token]);
+    if (result.rows.length === 0) {
+      return res.status(401).json({ error: 'সেশন শেষ হয়ে গেছে, আবার লগইন করুন' });
     }
-    const token = jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: '7d' });
-    res.json({ token, user: { id: user.id, username: user.username, balance: user.balance } });
+    req.user = result.rows[0];
+    next();
   } catch (err) {
     res.status(500).json({ error: 'সার্ভার এরর' });
   }
+}
+
+// ১. হেলথ চেক রুট
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', message: 'Server connected' });
 });
 
-// ৩. গেম স্ট্যাটাস ও ব্যালেন্স API
-app.get('/api/state', auth, async (req, res) => {
+// ২. রেজিস্টার রুট
+app.post('/api/register', async (req, res) => {
+  const username = (req.body.username || '').trim();
+  const password = (req.body.password || '').trim();
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'ইউজারনেম ও পাসওয়ার্ড দিন' });
+  }
+
   try {
-    const user = await pool.query('SELECT username, balance FROM users WHERE id = $1', [req.user.id]);
-    const history = await pool.query('SELECT period_id, result_number, result_color FROM rounds ORDER BY id DESC LIMIT 10');
+    await pool.query(
+      'INSERT INTO wingo_users (username, password_hash, balance) VALUES ($1, $2, 1000.00)',
+      [username, hashPassword(password)]
+    );
+    res.json({ message: 'রেজিস্ট্রেশন সফল হয়েছে! এখন লগইন করুন।' });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(400).json({ error: 'এই ইউজারনেম ইতিমধ্যে ব্যবহৃত হয়েছে' });
+    }
+    res.status(500).json({ error: 'রেজিস্ট্রেশন করতে সমস্যা হয়েছে' });
+  }
+});
+
+// ৩. লগইন রুট
+app.post('/api/login', async (req, res) => {
+  const username = (req.body.username || '').trim();
+  const password = (req.body.password || '').trim();
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'ইউজারনেম ও পাসওয়ার্ড দিন' });
+  }
+
+  try {
+    const result = await pool.query(
+      'SELECT * FROM wingo_users WHERE username = $1 AND password_hash = $2',
+      [username, hashPassword(password)]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(401).json({ error: 'ভুল ইউজারনেম বা পাসওয়ার্ড' });
+    }
+
+    const token = crypto.randomBytes(24).toString('hex');
+    await pool.query('UPDATE wingo_users SET token = $1 WHERE id = $2', [token, result.rows[0].id]);
+
     res.json({
-      period: currentPeriod,
-      timeLeft,
-      user: user.rows[0],
-      history: history.rows
+      message: 'লগইন সফল হয়েছে!',
+      token,
+      username: result.rows[0].username,
+      balance: Number(result.rows[0].balance),
     });
   } catch (err) {
-    res.status(500).json({ error: 'ডেটা লোড করা যায়নি' });
+    res.status(500).json({ error: 'লগইন করতে সমস্যা হয়েছে' });
   }
 });
 
-// ৪. বেট প্লেস করার API
-app.post('/api/bet', auth, async (req, res) => {
-  const { choice, amount } = req.body;
-  const betAmount = Number(amount);
-  if (!['green', 'violet', 'red'].includes(choice) || betAmount <= 0) {
+// ৪. গেম স্টেট ও রেজাল্ট রুট
+app.get('/api/state', authMiddleware, async (req, res) => {
+  try {
+    const results = await pool.query(
+      'SELECT period, result_color FROM wingo_rounds ORDER BY period DESC LIMIT 10'
+    );
+    res.json({
+      balance: Number(req.user.balance),
+      period: getCurrentPeriod(),
+      timeLeft: getTimeLeft(),
+      recentResults: results.rows,
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'ডাটা লোড করতে সমস্যা হয়েছে' });
+  }
+});
+
+// ৫. বেট প্লেস রুট (color এবং choice দুটোই সাপোর্ট করবে যাতে কখনো এরর না আসে)
+app.post('/api/bet', authMiddleware, async (req, res) => {
+  const rawColor = req.body.color || req.body.choice || '';
+  const color = String(rawColor).trim().toUpperCase();
+  const amount = Number(req.body.amount);
+
+  if (!['GREEN', 'RED', 'VIOLET'].includes(color) || !Number.isFinite(amount) || amount <= 0) {
     return res.status(400).json({ error: 'সঠিক কালার ও অ্যামাউন্ট দিন' });
   }
-  if (timeLeft <= 5) {
-    return res.status(400).json({ error: 'শেষ ৫ সেকেন্ডে বেট করা যাবে না' });
+
+  if (getTimeLeft() <= 3) {
+    return res.status(400).json({ error: 'শেষ ৩ সেকেন্ডে বেট করা যাবে না, পরের রাউন্ডে চেষ্টা করুন' });
   }
+
+  const period = getCurrentPeriod();
+  const client = await pool.connect();
+
   try {
-    const user = await pool.query('SELECT balance FROM users WHERE id = $1', [req.user.id]);
-    if (Number(user.rows[0].balance) < betAmount) {
-      return res.status(400).json({ error: 'পর্যাপ্ত ভার্চুয়াল ব্যালেন্স নেই' });
-    }
-    await pool.query('UPDATE users SET balance = balance - $1 WHERE id = $2', [betAmount, req.user.id]);
-    await pool.query(
-      'INSERT INTO bets (user_id, period_id, choice, amount) VALUES ($1, $2, $3, $4)',
-      [req.user.id, currentPeriod, choice, betAmount]
+    await client.query('BEGIN');
+
+    const userRes = await client.query(
+      'SELECT balance FROM wingo_users WHERE id = $1 FOR UPDATE',
+      [req.user.id]
     );
-    res.json({ ok: true, message: `${choice.toUpperCase()} এ ${betAmount} পয়েন্ট বেট সফল হয়েছে!` });
+    const currentBalance = Number(userRes.rows[0].balance);
+
+    if (currentBalance < amount) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'আপনার ব্যালেন্স পর্যাপ্ত নয়' });
+    }
+
+    const newBalance = currentBalance - amount;
+    await client.query('UPDATE wingo_users SET balance = $1 WHERE id = $2', [newBalance, req.user.id]);
+    await client.query(
+      'INSERT INTO wingo_bets (user_id, period, color, amount) VALUES ($1, $2, $3, $4)',
+      [req.user.id, period, color, amount]
+    );
+
+    await client.query('COMMIT');
+    res.json({
+      message: `${color}-এ ₹${amount} বেট সফল হয়েছে!`,
+      balance: newBalance,
+      period,
+    });
   } catch (err) {
+    await client.query('ROLLBACK');
     res.status(500).json({ error: 'বেট প্লেস করতে সমস্যা হয়েছে' });
+  } finally {
+    client.release();
   }
 });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+const PORT = process.env.PORT || 10000;
+
+initDB()
+  .then(() => {
+    setInterval(settlePreviousRound, 2000);
+    app.listen(PORT, '0.0.0.0', () => {
+      console.log(`Server running on port ${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error('Database init failed:', err);
+    process.exit(1);
+  });
