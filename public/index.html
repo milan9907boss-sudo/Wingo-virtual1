@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wingo Virtual</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      background: #111827;
+      color: #ffffff;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      margin: 0;
+    }
+    .box {
+      text-align: center;
+      padding: 24px;
+      background: #1f2937;
+      border-radius: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Wingo Virtual Live!</h1>
+    <p id="status">Checking server...</p>
+  </div>
+
+  <script>
+    fetch('/api/health')
+      .then(res => res.json())
+      .then(data => {
+        document.getElementById('status').innerText = data.ok ? data.message : 'DB Error: ' + data.error;
+      })
+      .catch(() => {
+        document.getElementById('status').innerText = 'Server connect hochhe na';
+      });
+  </script>
+</body>
+</html>
